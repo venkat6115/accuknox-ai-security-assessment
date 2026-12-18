@@ -1,63 +1,100 @@
-"""Fetch Open Library works and read their metadata back from SQLite."""
-import argparse
-import json
 import sqlite3
 from contextlib import closing
-from pathlib import Path
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+
+import requests
 
 
-def fetch(url):
-    request = Request(url, headers={"User-Agent": "BookLab/1.0 (https://github.com/venkat6115)"})
-    with urlopen(request, timeout=12) as response:
-        return json.load(response)
+def fetch(url, params=None):
+    response = requests.get(url, params=params, timeout=10,
+                            headers={"User-Agent": "BookLab/1.0 (https://github.com/venkat6115)"})
+    response.raise_for_status()
+    return response.json()
 
 
-def normalize(doc):
-    if not isinstance(doc, dict):
-        return None
-    key, title = doc.get("key"), doc.get("title")
-    if not all(isinstance(s, str) and s.strip() for s in (key, title)):
-        return None
-    authors = doc.get("author_name")
-    names = [s.strip() for s in authors if isinstance(s, str) and s.strip()] if isinstance(authors, list) else []
-    year = doc.get("first_publish_year")
-    return key.strip(), title.strip(), ", ".join(names) or None, year if type(year) is int else None
+def fetch_books(query):
+    params = {
+        "q": query,
+        "limit": 10,
+        "fields": "key,title,author_name,first_publish_year",
+    }
+    data = fetch("https://openlibrary.org/search.json", params)
+    if not isinstance(data, dict) or not isinstance(data.get("docs"), list):
+        raise ValueError("Expected a list of books from Open Library.")
+    return data["docs"]
 
 
-def store(db, payload):
-    if not isinstance(payload, dict) or not isinstance(payload.get("docs"), list):
-        raise ValueError("Expected an Open Library docs list")
-    rows = [row for doc in payload["docs"] if (row := normalize(doc))]
+def save_books(db, books):
+    book_ids = []
     with db:
-        db.execute("""CREATE TABLE IF NOT EXISTS books (
-            work_id TEXT PRIMARY KEY, title TEXT NOT NULL, authors TEXT, first_year INTEGER)""")
-        db.executemany("""INSERT INTO books VALUES (?,?,?,?)
-            ON CONFLICT(work_id) DO UPDATE SET title=excluded.title,
-            authors=excluded.authors, first_year=excluded.first_year""", rows)
-    return len(payload["docs"]) - len(rows)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS books (
+                work_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                authors TEXT,
+                first_year INTEGER
+            )
+        """)
+        for book in books:
+            if not isinstance(book, dict):
+                continue
+            work_id = book.get("key")
+            title = book.get("title")
+            if not isinstance(work_id, str) or not work_id.strip():
+                continue
+            if not isinstance(title, str) or not title.strip():
+                continue
+
+            names = book.get("author_name")
+            if not isinstance(names, list):
+                names = []
+            authors = ", ".join(name.strip() for name in names if isinstance(name, str) and name.strip())
+            year = book.get("first_publish_year")
+            if type(year) is not int:
+                year = None
+
+            db.execute("""
+                INSERT INTO books (work_id, title, authors, first_year)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(work_id) DO UPDATE SET
+                    title = excluded.title,
+                    authors = excluded.authors,
+                    first_year = excluded.first_year
+            """, (work_id.strip(), title.strip(), authors or None, year))
+            book_ids.append(work_id.strip())
+    return book_ids
+
+
+def display_books(db, book_ids):
+    if not book_ids:
+        print("No books found.")
+        return
+
+    # Use the work IDs from this search so earlier results stay out of the list.
+    placeholders = ", ".join("?" for _ in book_ids)
+    rows = db.execute(f"""
+        SELECT title, authors, first_year FROM books
+        WHERE work_id IN ({placeholders})
+        ORDER BY title
+    """, book_ids)
+    print("Title | Author(s) | First published")
+    for title, authors, year in rows:
+        print(title, authors or "Unknown", year or "Unknown", sep=" | ")
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--offline", action="store_true")
-    parser.add_argument("--query", default="tolkien")
-    args = parser.parse_args()
-    params = urlencode(dict(q=args.query, limit=10, fields="key,title,author_name,first_publish_year"))
-    if args.offline:
-        payload = json.loads(Path("data/books.json").read_text(encoding="utf8"))
-    else:
-        payload = fetch("https://openlibrary.org/search.json?" + params)
-    with closing(sqlite3.connect("sample.db" if args.offline else "books.db")) as db:
-        print("Skipped invalid records:", store(db, payload))
-        print("All saved works | Author(s) | First published")
-        for title, authors, year in db.execute("SELECT title,authors,first_year FROM books ORDER BY title"):
-            print(title, authors or "Unknown", year if year is not None else "Unknown", sep=" | ")
+    query = input("Enter a book name: ").strip()
+    if not query:
+        print("Please enter a book name.")
+        return
+
+    books = fetch_books(query)
+    with closing(sqlite3.connect("books.db")) as db:
+        book_ids = save_books(db, books)
+        display_books(db, book_ids)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, sqlite3.Error) as error:
-        raise SystemExit(f"Book retrieval failed: {error}") from error
+    except (requests.RequestException, ValueError, sqlite3.Error) as error:
+        raise SystemExit(f"Book search failed: {error}") from error

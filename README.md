@@ -4,22 +4,22 @@ Draft • Python exercises, tests and a proposed chatbot architecture. Personal 
 
 ## Assignment 1 · Run the three exercises
 
-Open this folder in VS Code. In a PowerShell terminal with Python 3.11 or 3.12 installed, run the following from the repository root. Use python instead of py if needed for the first command. No activation is required.
+Open this folder in VS Code. In a PowerShell terminal with Python 3.11, 3.12 or 3.13 installed, run the following from the repository root. Use python instead of py if needed for the first command. No activation is required.
 
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-.\.venv\Scripts\python.exe books.py --query "Ursula Le Guin"
+.\.venv\Scripts\python.exe books.py
 .\.venv\Scripts\python.exe scores.py
 .\.venv\Scripts\python.exe users.py
 ```
 
 ### Books
 
-[Python source](books.py) requests up to ten works from the [Open Library Search API](https://openlibrary.org/dev/docs/api/search). The year refers to first publication of the work. Each work key identifies one row in books.db. Two books can have the same title. A second request updates existing rows, then the program reads the entire saved collection in title order. Missing metadata displays as Unknown.
+Run [books.py](books.py) and enter a title such as `Harry Potter`. The script asks [Open Library](https://openlibrary.org/dev/docs/api/search) for up to ten matches and saves them in `books.db`. It reads back only the works from this search, sorted by title.
 
-If the network is unavailable, run `.\.venv\Scripts\python.exe books.py --offline` with the same interpreter. The three illustrative records go into sample.db, keeping live results separate.
+Try a different title, then repeat the first search. Earlier books stay in SQLite. If Open Library returns the same work ID again, the script updates that row. Missing authors or first publication years appear as “Unknown”.
 
 ### Student scores
 

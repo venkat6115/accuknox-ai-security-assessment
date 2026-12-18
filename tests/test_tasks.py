@@ -3,7 +3,11 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from books import store
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch
+
+from books import display_books, fetch_books, save_books
 from users import load
 from scores import analyze, get_scores
 
@@ -15,16 +19,34 @@ class Tasks(unittest.TestCase):
 
     def test_upsert(self):
         for title in ["Original", "Writer's revised title"]:
-            store(self.db, {"docs": [{"key": "1", "title": title}]})
+            save_books(self.db, [{"key": "1", "title": title}])
         self.assertEqual(self.db.execute("SELECT * FROM books").fetchall(),
                          [("1", title, None, None)])
 
     def test_bad_documents(self):
-        self.assertEqual(store(self.db, {"docs": [None, {}, {"title":"No key"}]}), 3)
+        self.assertEqual(save_books(self.db, [None, {}, {"title": "No key"}]), [])
 
-    def test_bad_envelope(self):
+    @patch("books.fetch", return_value={"error": "unavailable"})
+    def test_bad_envelope(self, mock_fetch):
         with self.assertRaises(ValueError):
-            store(self.db, {"error": "unavailable"})
+            fetch_books("Harry Potter")
+
+    def test_current_search_only(self):
+        save_books(self.db, [{"key": "1", "title": "Earlier book"}])
+        ids = save_books(self.db, [{"key": "2", "title": "Current book"}])
+        output = StringIO()
+        with redirect_stdout(output):
+            display_books(self.db, ids)
+        self.assertIn("Current book", output.getvalue())
+        self.assertNotIn("Earlier book", output.getvalue())
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM books").fetchone()[0], 2)
+
+    def test_empty_search(self):
+        save_books(self.db, [{"key": "1", "title": "Earlier book"}])
+        output = StringIO()
+        with redirect_stdout(output):
+            display_books(self.db, [])
+        self.assertEqual(output.getvalue().strip(), "No books found.")
 
     def test_http_scores(self):
         self.assertEqual(analyze(get_scores())[2], 82)
